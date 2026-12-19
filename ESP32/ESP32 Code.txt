@@ -1,195 +1,523 @@
-// Uncomment the following line to enable serial debug output
+
+/************************************************************
+ * PROJECT: SMART HOME AUTOMATION USING ESP32
+ *
+ * CONTROLLER : ESP32
+ * CLOUD      : SinricPro
+ * ASSISTANT  : Google Assistant / Google Home
+ *
+ * FEATURES:
+ * 1. Control appliances using voice commands.
+ * 2. Control appliances using a mobile application.
+ * 3. Control appliances using physical switches.
+ * 4. Synchronize physical switch and cloud device states.
+ *
+ * AUTHOR: Sahil Pardhi
+ ************************************************************/
+
+
+// ==========================================================
+// 1. DEBUG CONFIGURATION
+// ==========================================================
+
+// Uncomment this line to enable detailed debug messages.
 //#define ENABLE_DEBUG
 
 #ifdef ENABLE_DEBUG
-       #define DEBUG_ESP_PORT Serial
-       #define NODEBUG_WEBSOCKETS
-       #define NDEBUG
+  #define DEBUG_ESP_PORT Serial
+  #define NODEBUG_WEBSOCKETS
+  #define NDEBUG
 #endif
+
+
+// ==========================================================
+// 2. LIBRARY INCLUSION
+// ==========================================================
 
 #include <Arduino.h>
 #include <WiFi.h>
+
 #include "SinricPro.h"
 #include "SinricProSwitch.h"
 
 #include <map>
 
-#define WIFI_SSID         "PRIME NET 2.4"
-#define WIFI_PASS         "qwerty@007"
-#define APP_KEY           "4a3fd49b-11c7-406e-8a3d-89c446100745"
-#define APP_SECRET        "d14df3b2-707f-4db5-9b61-2adb7724cc31-e1c11dce-654e-4794-881f-fd38057830bd"
 
-// DEVICE IDs — Replace DEVICE_ID_3 with your third SinricPro device ID
-#define device_ID_1   "6aaadf5396dc1ddeb05b2284"
-#define device_ID_2   "6aaadf2521568291be0af9bb"
-#define device_ID_3   "6aaadf7b96dc1ddeb05b22b1"
+// ==========================================================
+// 3. WI-FI CONFIGURATION
+// ==========================================================
 
-// RELAYS
-#define RelayPin1 18
-#define RelayPin2 19
-#define RelayPin3 21
+// Enter your Wi-Fi network credentials here.
+// Do not upload actual credentials to a public repository.
 
-// SWITCHES
-#define SwitchPin1 13
-#define SwitchPin2 12
-#define SwitchPin3 14
+#define WIFI_SSID       "YOUR_WIFI_NAME"
+#define WIFI_PASS       "YOUR_WIFI_PASSWORD"
 
-#define wifiLed 2
 
-// Uncomment if you use tactile push buttons instead of toggle switches
-//#define TACTILE_BUTTON 1
+// ==========================================================
+// 4. SINRIC PRO CONFIGURATION
+// ==========================================================
 
-#define BAUD_RATE 9600
-#define DEBOUNCE_TIME 250
+// Create an account at https://sinric.pro
+// Get your App Key and App Secret from the dashboard.
+
+#define APP_KEY         "YOUR_SINRICPRO_APP_KEY"
+#define APP_SECRET      "YOUR_SINRICPRO_APP_SECRET"
+
+
+// ==========================================================
+// 5. DEVICE CONFIGURATION
+// ==========================================================
+
+// Create three separate switch devices in SinricPro.
+// Copy their respective Device IDs from the dashboard.
+
+#define DEVICE_ID_1     "YOUR_DEVICE_ID_1"
+#define DEVICE_ID_2     "YOUR_DEVICE_ID_2"
+#define DEVICE_ID_3     "YOUR_DEVICE_ID_3"
+
+
+// ==========================================================
+// 6. GPIO PIN CONFIGURATION
+// ==========================================================
+
+// Relay pins connected to the ESP32.
+// These relays are assumed to be ACTIVE-LOW.
+// LOW  = Relay ON
+// HIGH = Relay OFF
+
+#define RELAY_PIN_1     18
+#define RELAY_PIN_2     19
+#define RELAY_PIN_3     21
+
+
+// Physical switch pins.
+// INPUT_PULLUP is used, so:
+// LOW  = Switch pressed / ON position
+// HIGH = Switch released / OFF position
+
+#define SWITCH_PIN_1    13
+#define SWITCH_PIN_2    12
+#define SWITCH_PIN_3    14
+
+
+// Wi-Fi status LED pin.
+// This example assumes an active-HIGH LED.
+
+#define WIFI_LED        2
+
+
+// ==========================================================
+// 7. GENERAL SETTINGS
+// ==========================================================
+
+#define BAUD_RATE       9600
+#define DEBOUNCE_TIME   250
+
+// Uncomment this line if using momentary tactile push buttons.
+// Leave it commented when using toggle switches.
+
+//#define TACTILE_BUTTON
+
+
+// ==========================================================
+// 8. DEVICE DATA STRUCTURE
+// ==========================================================
+
+// This structure stores the relay and physical switch pin
+// associated with each SinricPro device.
 
 typedef struct {
-  int relayPIN;
-  int flipSwitchPIN;
-} deviceConfig_t;
 
-// Configuration for all 3 appliances
-std::map<String, deviceConfig_t> devices = {
-    // {deviceId, {relayPIN, flipSwitchPIN}}
-    {device_ID_1, {RelayPin1, SwitchPin1}},
-    {device_ID_2, {RelayPin2, SwitchPin2}},
-    {device_ID_3, {RelayPin3, SwitchPin3}}
+  int relayPin;
+  int switchPin;
+
+} DeviceConfig;
+
+
+// ==========================================================
+// 9. DEVICE MAPPING
+// ==========================================================
+
+// Each SinricPro Device ID is mapped to its corresponding
+// relay pin and physical switch pin.
+
+std::map<String, DeviceConfig> devices = {
+
+  {DEVICE_ID_1, {RELAY_PIN_1, SWITCH_PIN_1}},
+
+  {DEVICE_ID_2, {RELAY_PIN_2, SWITCH_PIN_2}},
+
+  {DEVICE_ID_3, {RELAY_PIN_3, SWITCH_PIN_3}}
+
 };
 
+
+// ==========================================================
+// 10. PHYSICAL SWITCH DATA STRUCTURE
+// ==========================================================
+
+// Stores the current switch information and debounce timing.
+
 typedef struct {
+
   String deviceId;
-  bool lastFlipSwitchState;
-  unsigned long lastFlipSwitchChange;
-} flipSwitchConfig_t;
 
-std::map<int, flipSwitchConfig_t> flipSwitches;
+  bool lastSwitchState;
 
-// Initialize all relay pins
+  unsigned long lastSwitchChange;
+
+} SwitchConfig;
+
+
+// Stores switch configurations using their GPIO pins as keys.
+
+std::map<int, SwitchConfig> switches;
+
+
+// Used to periodically check Wi-Fi reconnection.
+
+unsigned long lastWiFiCheck = 0;
+
+const unsigned long WIFI_RECONNECT_INTERVAL = 10000;
+
+
+// ==========================================================
+// 11. INITIALIZE RELAYS
+// ==========================================================
+
 void setupRelays() {
+
   for (auto &device : devices) {
-    int relayPIN = device.second.relayPIN;
-    pinMode(relayPIN, OUTPUT);
-    digitalWrite(relayPIN, HIGH);  // Active-LOW relay: HIGH = OFF
+
+    int relayPin = device.second.relayPin;
+
+    pinMode(relayPin, OUTPUT);
+
+    // Keep all appliances OFF during startup.
+    // Active-LOW relay: HIGH means OFF.
+
+    digitalWrite(relayPin, HIGH);
   }
+
 }
 
-// Initialize all physical switches
-void setupFlipSwitches() {
+
+// ==========================================================
+// 12. INITIALIZE PHYSICAL SWITCHES
+// ==========================================================
+
+void setupSwitches() {
+
   for (auto &device : devices) {
-    flipSwitchConfig_t flipSwitchConfig;
 
-    flipSwitchConfig.deviceId = device.first;
-    flipSwitchConfig.lastFlipSwitchChange = 0;
-    flipSwitchConfig.lastFlipSwitchState = true;
+    SwitchConfig switchConfig;
 
-    int flipSwitchPIN = device.second.flipSwitchPIN;
+    switchConfig.deviceId = device.first;
 
-    flipSwitches[flipSwitchPIN] = flipSwitchConfig;
-    pinMode(flipSwitchPIN, INPUT_PULLUP);
+    // INPUT_PULLUP keeps the default switch state HIGH.
+
+    switchConfig.lastSwitchState = HIGH;
+
+    switchConfig.lastSwitchChange = 0;
+
+    int switchPin = device.second.switchPin;
+
+    // Store switch configuration in the map.
+
+    switches[switchPin] = switchConfig;
+
+    pinMode(switchPin, INPUT_PULLUP);
   }
+
 }
 
-// Handle ON/OFF commands from SinricPro
+
+// ==========================================================
+// 13. HANDLE CLOUD POWER COMMANDS
+// ==========================================================
+
+// This callback executes whenever a device receives an
+// ON/OFF command from SinricPro or Google Assistant.
+
 bool onPowerState(String deviceId, bool &state) {
-  Serial.printf("%s: %s\r\n",
-                deviceId.c_str(),
-                state ? "on" : "off");
 
-  int relayPIN = devices[deviceId].relayPIN;
-  digitalWrite(relayPIN, !state);
+  Serial.printf(
+    "Device: %s | Power: %s\n",
+    deviceId.c_str(),
+    state ? "ON" : "OFF"
+  );
+
+  // Find the device configuration.
+
+  auto device = devices.find(deviceId);
+
+  if (device == devices.end()) {
+
+    Serial.println("Error: Unknown device ID!");
+
+    return false;
+  }
+
+  int relayPin = device->second.relayPin;
+
+  // Active-LOW relay logic:
+  // ON  = LOW
+  // OFF = HIGH
+
+  digitalWrite(relayPin, state ? LOW : HIGH);
 
   return true;
 }
 
-// Handle all 3 physical switches
-void handleFlipSwitches() {
-  unsigned long actualMillis = millis();
 
-  for (auto &flipSwitch : flipSwitches) {
-    unsigned long lastFlipSwitchChange =
-        flipSwitch.second.lastFlipSwitchChange;
+// ==========================================================
+// 14. HANDLE PHYSICAL SWITCH INPUTS
+// ==========================================================
 
-    if (actualMillis - lastFlipSwitchChange > DEBOUNCE_TIME) {
-      int flipSwitchPIN = flipSwitch.first;
+// Reads all physical switches and changes the corresponding
+// relay state whenever a switch changes its state.
 
-      bool lastFlipSwitchState =
-          flipSwitch.second.lastFlipSwitchState;
+void handleSwitches() {
 
-      bool flipSwitchState = digitalRead(flipSwitchPIN);
+  unsigned long currentMillis = millis();
 
-      if (flipSwitchState != lastFlipSwitchState) {
+  for (auto &switchItem : switches) {
 
-#ifdef TACTILE_BUTTON
-        if (flipSwitchState) {
-#endif
+    int switchPin = switchItem.first;
 
-          flipSwitch.second.lastFlipSwitchChange = actualMillis;
+    SwitchConfig &switchConfig = switchItem.second;
 
-          String deviceId = flipSwitch.second.deviceId;
+    bool currentSwitchState = digitalRead(switchPin);
 
-          int relayPIN = devices[deviceId].relayPIN;
+    // Check whether the debounce time has elapsed.
 
-          bool newRelayState = !digitalRead(relayPIN);
+    if (currentMillis - switchConfig.lastSwitchChange
+        < DEBOUNCE_TIME) {
 
-          digitalWrite(relayPIN, newRelayState);
+      continue;
+    }
 
-          SinricProSwitch &mySwitch = SinricPro[deviceId];
+    // Detect a change in physical switch position.
 
-          mySwitch.sendPowerStateEvent(!newRelayState);
+    if (currentSwitchState != switchConfig.lastSwitchState) {
 
 #ifdef TACTILE_BUTTON
-        }
+
+      // For tactile buttons, perform the action only
+      // when the button is released.
+
+      if (currentSwitchState == HIGH) {
+
 #endif
 
-        flipSwitch.second.lastFlipSwitchState = flipSwitchState;
+        switchConfig.lastSwitchChange = currentMillis;
+
+        String deviceId = switchConfig.deviceId;
+
+        int relayPin = devices[deviceId].relayPin;
+
+        // Read current relay state and toggle it.
+        // Active-LOW: LOW = ON, HIGH = OFF.
+
+        bool currentRelayState = (digitalRead(relayPin) == LOW);
+
+        bool newRelayState = !currentRelayState;
+
+        digitalWrite(
+          relayPin,
+          newRelayState ? LOW : HIGH
+        );
+
+        // Synchronize the new state with SinricPro.
+
+        SinricProSwitch &mySwitch = SinricPro[deviceId];
+
+        mySwitch.sendPowerStateEvent(newRelayState);
+
+        Serial.printf(
+          "Physical Switch: %d | Appliance: %s\n",
+          switchPin,
+          newRelayState ? "ON" : "OFF"
+        );
+
+#ifdef TACTILE_BUTTON
+
       }
+
+#endif
+
+      // Save the latest physical switch position.
+
+      switchConfig.lastSwitchState = currentSwitchState;
     }
   }
+
 }
 
-// Connect ESP32 to Wi-Fi
+
+// ==========================================================
+// 15. CONNECT TO WI-FI
+// ==========================================================
+
 void setupWiFi() {
-  Serial.printf("\r\n[WiFi]: Connecting");
+
+  Serial.println();
+  Serial.println("Connecting to Wi-Fi...");
+
+  WiFi.mode(WIFI_STA);
+
+  WiFi.setAutoReconnect(true);
 
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 
+  // Wait until the first connection is established.
+
   while (WiFi.status() != WL_CONNECTED) {
-    Serial.printf(".");
-    delay(250);
+
+    digitalWrite(WIFI_LED, HIGH);
+
+    Serial.print(".");
+
+    delay(500);
   }
 
-  digitalWrite(wifiLed, LOW);
+  digitalWrite(WIFI_LED, LOW);
 
-  Serial.printf("Connected!\r\n[WiFi]: IP Address is %s\r\n",
-                WiFi.localIP().toString().c_str());
+  Serial.println();
+
+  Serial.println("Wi-Fi Connected Successfully!");
+
+  Serial.print("IP Address: ");
+
+  Serial.println(WiFi.localIP());
 }
 
-// Configure SinricPro for all 3 appliances
+
+// ==========================================================
+// 16. CHECK WI-FI CONNECTION
+// ==========================================================
+
+// Periodically checks the Wi-Fi connection and attempts
+// reconnection if the network becomes unavailable.
+
+void checkWiFiConnection() {
+
+  unsigned long currentMillis = millis();
+
+  if (currentMillis - lastWiFiCheck >=
+      WIFI_RECONNECT_INTERVAL) {
+
+    lastWiFiCheck = currentMillis;
+
+    if (WiFi.status() != WL_CONNECTED) {
+
+      Serial.println("Wi-Fi disconnected! Reconnecting...");
+
+      digitalWrite(WIFI_LED, HIGH);
+
+      WiFi.reconnect();
+
+    } else {
+
+      digitalWrite(WIFI_LED, LOW);
+    }
+  }
+
+}
+
+
+// ==========================================================
+// 17. INITIALIZE SINRIC PRO
+// ==========================================================
+
+// Registers all three devices and connects the ESP32
+// with the SinricPro cloud platform.
+
 void setupSinricPro() {
+
   for (auto &device : devices) {
+
     const char *deviceId = device.first.c_str();
 
     SinricProSwitch &mySwitch = SinricPro[deviceId];
 
+    // Register the power state callback for each device.
+
     mySwitch.onPowerState(onPowerState);
   }
 
+  // Start SinricPro using App Key and App Secret.
+
   SinricPro.begin(APP_KEY, APP_SECRET);
+
+  // Restore the previously saved cloud device states.
+
   SinricPro.restoreDeviceStates(true);
+
+  Serial.println("SinricPro Initialized Successfully!");
 }
+
+
+// ==========================================================
+// 18. SETUP FUNCTION
+// ==========================================================
+
+// The setup function runs only once when the ESP32 starts.
 
 void setup() {
+
   Serial.begin(BAUD_RATE);
 
-  pinMode(wifiLed, OUTPUT);
-  digitalWrite(wifiLed, LOW);
+  Serial.println();
+  Serial.println("================================");
+  Serial.println("   SMART HOME AUTOMATION");
+  Serial.println("================================");
+
+  // Configure Wi-Fi status LED.
+
+  pinMode(WIFI_LED, OUTPUT);
+
+  digitalWrite(WIFI_LED, HIGH);
+
+  // Initialize hardware.
 
   setupRelays();
-  setupFlipSwitches();
+
+  setupSwitches();
+
+  // Establish Wi-Fi connection.
+
   setupWiFi();
+
+  // Initialize cloud communication.
+
   setupSinricPro();
+
+  Serial.println("System Ready!");
 }
 
+
+// ==========================================================
+// 19. MAIN LOOP
+// ==========================================================
+
+// The loop function runs continuously after setup().
+// It handles cloud communication, physical switches,
+// and Wi-Fi reconnection.
+
 void loop() {
+
+  // Handle SinricPro cloud communication.
+
   SinricPro.handle();
-  handleFlipSwitches();
+
+  // Check physical switch inputs.
+
+  handleSwitches();
+
+  // Monitor Wi-Fi connectivity.
+
+  checkWiFiConnection();
+
 }
